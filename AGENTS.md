@@ -184,7 +184,7 @@ Discovery passes the conversation's context to **every constructor parameter typ
 
 Tools must degrade gracefully when `conversation` is null — read only what they need, and use `hasIdentity()` to check for a user identity before touching user-scoped data.
 
-Tool visibility is gated by two independent mechanisms: `shouldRegister()` applies **only on the MCP transport** (laravel/mcp consults it when listing tools), while the local chat loop gates on `AiSystem::allowed_tools`.
+Tool visibility: the MCP transport gates on `shouldRegister()` (laravel/mcp consults it when listing tools). The local chat loop and operator runs require **both** the `AiSystem::allowed_tools` grant **and** `shouldRegister()` — `ChatBotToolRegistry` calls `eligibleForRegistration()` inside the allow-list filter, so only granted tools are checked. The include-all listing (`exposeAllDiscoveredTools`) skips the check on purpose, so an admin can grant a tool they would not pass themselves. Remote tools are not `Tool`s and bypass it. A throwing `shouldRegister()` propagates, as on the MCP transport. Tests that grant `scan-memories` need a conversation with a `user_id` or `visitor_email`, or it is withheld.
 
 ### External MCP Server
 

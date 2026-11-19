@@ -14,6 +14,7 @@ use Jvjvjv\CodeTalker\Models\AiSystemPrompt;
 use Jvjvjv\CodeTalker\Services\Management\AiPersonaManager;
 use Jvjvjv\CodeTalker\Services\Management\AiConversationManager;
 use Jvjvjv\CodeTalker\Services\Management\AiMemoryManager;
+use Jvjvjv\CodeTalker\Services\Management\AiOperatorManager;
 use Jvjvjv\CodeTalker\Services\Management\AiSystemPromptManager;
 use Jvjvjv\CodeTalker\Tests\TestCase;
 
@@ -202,6 +203,31 @@ class ManagementServicesTest extends TestCase
         $this->assertEqualsCanonicalizing(
             ['fetch-web-page', 'http-request', 'get-temporal-information', 'search-web', 'scan-memories'],
             array_column($all, 'name'),
+        );
+    }
+
+    public function test_persona_tool_listing_applies_should_register_for_the_supplied_user(): void
+    {
+        $system = $this->makeSystem(['allowed_tools' => ['fetch-web-page', 'scan-memories']]);
+        $manager = $this->app->make(AiPersonaManager::class);
+
+        $this->assertSame(['fetch-web-page'], array_column($manager->availableTools($system->id), 'name'));
+
+        $this->assertEqualsCanonicalizing(
+            ['fetch-web-page', 'scan-memories'],
+            array_column($manager->availableTools($system->id, userId: 7), 'name'),
+        );
+    }
+
+    public function test_operator_tool_listing_withholds_identity_gated_tools(): void
+    {
+        $system = $this->makeSystem(['allowed_tools' => ['fetch-web-page', 'scan-memories']]);
+        $manager = $this->app->make(AiOperatorManager::class);
+
+        $this->assertSame(['fetch-web-page'], array_column($manager->availableTools($system->id), 'name'));
+        $this->assertContains(
+            'scan-memories',
+            array_column($manager->availableTools($system->id, includeAll: true), 'name'),
         );
     }
 

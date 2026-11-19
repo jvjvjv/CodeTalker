@@ -76,10 +76,14 @@ class ChatBotToolRegistry implements AiToolRegistryContract
         $allowedToolNames = array_values(array_unique(array_map('strval', $allowedToolNames)));
         $allowedLookup = array_fill_keys($allowedToolNames, true);
 
+        // A granted tool must also pass its own shouldRegister(), as it would on
+        // the MCP transport. The isset() short-circuit means only granted tools
+        // are checked. Remote handlers are not Tools and are added afterwards.
         $this->handlers = $this->withRemoteHandlers(
             array_filter(
                 $handlers,
-                static fn (object $handler, string $name): bool => isset($allowedLookup[$name]),
+                static fn (object $handler, string $name): bool => isset($allowedLookup[$name])
+                    && (!$handler instanceof Tool || $handler->eligibleForRegistration()),
                 ARRAY_FILTER_USE_BOTH,
             ),
             $allowedToolNames,

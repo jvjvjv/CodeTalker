@@ -852,6 +852,34 @@ Tools are auto-discovered from registered directories. The `AiSystem::allowed_to
 array controls which discovered tools are exposed to the model for a given system, by
 tool name.
 
+### Restricting a tool with `shouldRegister()`
+
+A tool can decline to be offered by implementing `shouldRegister()`. The check
+applies everywhere the tool would be offered: to external MCP clients, and to
+persona turns and operator runs where the tool is granted in `allowed_tools`. A
+granted tool whose `shouldRegister()` returns false is left out of the tool list
+sent to the model, and a call to it by name is reported as an unknown tool.
+
+```php
+public function shouldRegister(): bool
+{
+    return $this->context->hasIdentity();
+}
+```
+
+- **Read identity from the injected `ToolContext`, not from request state.** The
+  check runs wherever a tool registry is built, including queue workers and the
+  console, where `auth()->user()`, the session, and the current route are absent or
+  belong to something else. A check that reads them can hide the tool from everyone.
+- **Keep it cheap.** It runs on every registry build: every chat turn, every
+  operator run, and every scoped tool listing. Only granted tools are checked.
+- **The include-all tool listing skips it.** `availableTools(includeAll: true)` on
+  `AiPersonaManager` and `AiOperatorManager` lists every discovered tool, so an
+  administrator can grant a tool whose check they would not pass themselves. A
+  listing scoped to one system applies the check: for a persona, against the user id
+  you pass; for an operator, with no identity, as an operator run has none.
+- Remote MCP tools are not subject to it.
+
 ### Signaling a page reload
 
 A tool that changes server state can tell the browser to reload by adding
@@ -1252,8 +1280,10 @@ external MCP clients (Claude Desktop, Grok, etc.) through a bundled
   than a single feature. When `mcp.web.middleware` is missing or `null` (a
   published config that predates the key), the route gets `auth:sanctum`; only
   an explicit `[]` removes it.
-- `scan-memories` implements `shouldRegister()` and is therefore only advertised
-  to callers that have a user identity — anonymous callers never see it. If you
+- `scan-memories` implements `shouldRegister()` and is therefore only offered
+  where there is a user identity — on this server, anonymous callers never see it,
+  just as an anonymous conversation or an operator run is never offered it (see
+  [Restricting a tool with `shouldRegister()`](#restricting-a-tool-with-shouldregister)). If you
   expose the server on a public route, give it _optional_ authentication
   middleware (authenticate when a token is present without rejecting guests) so
   authenticated callers still get the memory tool while anonymous callers get the
