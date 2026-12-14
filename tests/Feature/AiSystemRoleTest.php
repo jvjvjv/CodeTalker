@@ -82,6 +82,10 @@ class AiSystemRoleTest extends TestCase
             'transcription' => TranscriptionProvider::class,
         ];
 
+        // The driver gained transcription in laravel/ai 1.x. Not every server
+        // behind it has the endpoint, so the package does not offer the role.
+        $notOffered = ['openai-compatible / transcription', 'lm-studio / transcription'];
+
         foreach (AiProvider::cases() as $provider) {
             $name = "role-probe-{$provider->value}";
 
@@ -95,7 +99,7 @@ class AiSystemRoleTest extends TestCase
 
             foreach ($contracts as $role => $contract) {
                 $this->assertSame(
-                    $instance instanceof $contract,
+                    $instance instanceof $contract && !in_array("{$provider->value} / {$role}", $notOffered, true),
                     $provider->supportsRole(AiSystemRole::from($role)),
                     "{$provider->value} / {$role}",
                 );

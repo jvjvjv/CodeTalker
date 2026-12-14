@@ -2,7 +2,7 @@
 
 namespace Jvjvjv\CodeTalker\Services\LaravelAi;
 
-use Laravel\Ai\Responses\Data\Usage;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Streaming\Events\Error;
 use Laravel\Ai\Streaming\Events\ReasoningDelta;
 use Laravel\Ai\Streaming\Events\StreamEnd;
@@ -41,11 +41,11 @@ class StreamTranslator
      */
     private bool $streamOpen = false;
 
-    private Usage $usage;
+    private TextUsage $usage;
 
     public function __construct(private readonly bool $showReasoning = true)
     {
-        $this->usage = new Usage();
+        $this->usage = new TextUsage();
     }
 
     /**
@@ -131,14 +131,19 @@ class StreamTranslator
         return $this->lastReason;
     }
 
+    /**
+     * Input tokens billed at the full rate. laravel/ai's own total includes
+     * tokens read from or written to a prompt cache, which providers price
+     * differently; the usage records multiply this number by one input rate.
+     */
     public function inputTokens(): int
     {
-        return $this->usage->promptTokens;
+        return $this->usage->uncachedInputTokens();
     }
 
     public function outputTokens(): int
     {
-        return $this->usage->completionTokens;
+        return $this->usage->outputTokens;
     }
 
     /**

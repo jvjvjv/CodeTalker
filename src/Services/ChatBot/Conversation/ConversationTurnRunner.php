@@ -278,8 +278,8 @@ class ConversationTurnRunner
                 'response_data' => [
                     'events' => array_map(static fn (StreamEvent $event): array => $event->toArray(), $events),
                     'stop_reason' => $translator->stopReason(),
-                    'input_tokens' => $attemptUsage->promptTokens ?: null,
-                    'output_tokens' => $attemptUsage->completionTokens ?: null,
+                    'input_tokens' => $attemptUsage->uncachedInputTokens() ?: null,
+                    'output_tokens' => $attemptUsage->outputTokens ?: null,
                     'model' => $resolvedModel,
                     'tool_calls' => $toolCalls,
                 ],

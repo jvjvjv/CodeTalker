@@ -8,8 +8,9 @@ use Illuminate\Support\Facades\Http;
 use Laravel\Mcp\Enums\ProtocolVersion;
 
 /**
- * A just-enough MCP server behind Http::fake(): it answers the initialize
- * handshake, pages `tools/list`, and routes `tools/call` to per-tool closures.
+ * A just-enough MCP server behind Http::fake(): it refuses `server/discover`,
+ * as servers older than protocol 2026-07-28 do, answers the initialize
+ * handshake the client falls back to, pages `tools/list`, and routes `tools/call` to per-tool closures.
  * laravel/mcp's HTTP transport sends through the Http facade, so nothing
  * here opens a socket.
  */
@@ -151,7 +152,7 @@ class FakeMcpServer
 
         $result = match ($method) {
             'initialize' => $this->initializeError !== null ? ['__error' => $this->initializeError] : [
-                'protocolVersion' => ProtocolVersion::LATEST->value,
+                'protocolVersion' => ProtocolVersion::V2025_11_25->value,
                 'capabilities' => ['tools' => (object) []],
                 'serverInfo' => ['name' => 'fake', 'version' => '1.0.0'],
             ],

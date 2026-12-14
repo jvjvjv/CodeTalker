@@ -20,7 +20,7 @@ use Laravel\Ai\Gateway\StepResponse;
 use Laravel\Ai\Gateway\TextGenerationOptions;
 use Laravel\Ai\Responses\Data\FinishReason;
 use Laravel\Ai\Responses\Data\Meta;
-use Laravel\Ai\Responses\Data\Usage;
+use Laravel\Ai\Responses\Data\TextUsage;
 use RuntimeException;
 
 class AiOperatorRunnerTest extends TestCase
@@ -120,7 +120,7 @@ class AiOperatorRunnerTest extends TestCase
                 ?int $timeout,
                 StepContext $stepContext,
             ): StepResponse {
-                return new StepResponse('Cut off mid-', [], FinishReason::Length, new Usage, new Meta($provider->name(), $model));
+                return new StepResponse('Cut off mid-', [], FinishReason::Length, new TextUsage(), new Meta($provider->name(), $model));
             }
         };
 

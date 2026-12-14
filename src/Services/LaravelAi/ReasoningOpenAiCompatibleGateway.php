@@ -11,10 +11,13 @@ use Laravel\Ai\Gateway\StepContext;
 use Laravel\Ai\Gateway\StepResponse;
 use Laravel\Ai\Gateway\TextGenerationOptions;
 use Laravel\Ai\Providers\Provider;
+use Laravel\Ai\Responses\Data\FinishReason;
 use Laravel\Ai\Responses\Data\Meta;
-use Laravel\Ai\Responses\Data\Usage;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Streaming\Events\Error;
 use Laravel\Ai\Streaming\Events\ReasoningDelta;
+use Laravel\Ai\Streaming\Events\ReasoningEnd;
+use Laravel\Ai\Streaming\Events\ReasoningStart;
 use Laravel\Ai\Streaming\Events\StreamStart;
 use Laravel\Ai\Streaming\Events\TextDelta;
 use Laravel\Ai\Streaming\Events\TextEnd;
@@ -22,23 +25,22 @@ use Laravel\Ai\Streaming\Events\TextStart;
 use Laravel\Ai\Streaming\Events\ToolCall as ToolCallEvent;
 
 /**
- * An openai-compatible text gateway that also streams reasoning.
+ * laravel/ai's openai-compatible text gateway, adjusted for local servers.
  *
- * laravel/ai v0.9.0's OpenAiCompatible gateway drops the `reasoning_content`
- * (a.k.a. `reasoning`) field from streaming deltas — it only forwards content
- * and tool calls — so reasoning models (LM Studio / qwen3, etc.) never emit a
- * ReasoningDelta and their "thinking" no longer reaches the chat UI.
- *
- * This overrides processTextStream() to re-emit that reasoning, gated on the
- * requesting AiSystem's thinking level (via CodeTalkerAgent::showThinking(),
- * threaded through by the generateStreamStep() override below) so a system at
- * `off` never emits reasoning. StreamTranslator applies the same gate for every
- * provider; this one also keeps it out of the step's own response. Both method
- * bodies are copied VERBATIM from laravel/ai v0.9.0
+ * Both methods below are copies of laravel/ai v1.6.0
  * (Gateway\OpenAiCompatible\Concerns\HandlesTextStreaming::processTextStream and
- * Concerns\PerformsChatCompletionSteps::generateStreamStep) with a single added
- * branch/param each — there is no smaller seam to hook.
- * Re-check this copy whenever laravel/ai is upgraded (composer pins "^0.9").
+ * Concerns\PerformsChatCompletionSteps::generateStreamStep), because there is no
+ * smaller seam to hook. They differ from upstream only in that they:
+ *
+ * - forward Heartbeat ticks from the idle-aware SSE reader;
+ * - recognise LM Studio's flat error frames and keep the error's detail;
+ * - emit reasoning only when the requesting AiSystem's thinking level is above
+ *   `off` (CodeTalkerAgent::showThinking()). StreamTranslator applies the same
+ *   gate for every provider;
+ * - accept a stream that ends without a finish_reason, where upstream fails the
+ *   step, so a server that never sends one still completes its turn.
+ *
+ * Re-check the copies whenever laravel/ai is upgraded.
  */
 class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
 {
@@ -47,11 +49,8 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
     /**
      * Stream text for a single Chat Completions step.
      *
-     * Overridden (copied verbatim from laravel/ai v0.9.0's
-     * Gateway\OpenAiCompatible\Concerns\PerformsChatCompletionSteps::generateStreamStep)
-     * solely to read the agent's showThinking() flag and thread it into
-     * processTextStream() — there is no smaller seam to hook. Re-check this
-     * copy whenever laravel/ai is upgraded (composer pins "^0.9").
+     * Overridden only to thread the agent's showThinking() flag into
+     * processTextStream(). See the class docblock.
      */
     public function generateStreamStep(
         string $invocationId,
@@ -77,7 +76,8 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
             $provider->name(),
             fn () => $this->client($provider, $timeout)
                 ->withOptions(['stream' => true])
-                ->post('chat/completions', $body),
+                ->withBody($this->encodeBody($body))
+                ->post('chat/completions'),
         );
 
         $showThinking = $options?->agent instanceof CodeTalkerAgent
@@ -98,9 +98,12 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
         bool $showThinking = true,
     ): Generator {
         $messageId = $this->generateEventId();
+        $reasoningId = null;
         $streamStartEmitted = false;
         $textStartEmitted = false;
         $currentText = '';
+        $currentReasoning = '';
+        $reasoningField = 'reasoning';
         $toolCalls = [];
         $pendingToolCalls = [];
         $usage = null;
@@ -169,19 +172,45 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
                 ))->withInvocationId($invocationId);
             }
 
-            // Added for code-talker: re-emit provider reasoning that the base
-            // gateway drops. LM Studio streams `reasoning_content`; some other
+            // LM Studio streams `reasoning_content`; some other
             // openai-compatible servers use `reasoning`. StreamTranslator maps
             // ReasoningDelta -> the browser's reasoning_block_delta.
             $reasoning = $delta['reasoning_content'] ?? $delta['reasoning'] ?? null;
 
-            if ($showThinking && is_string($reasoning) && $reasoning !== '') {
-                yield (new ReasoningDelta(
+            if (is_string($reasoning) && $reasoning !== '') {
+                // Kept even when hidden: it is replayed to the model between
+                // tool steps, which some reasoning models require.
+                $reasoningField = isset($delta['reasoning_content']) ? 'reasoning_content' : 'reasoning';
+                $currentReasoning .= $reasoning;
+
+                if ($showThinking) {
+                    if ($reasoningId === null) {
+                        $reasoningId = $this->generateEventId();
+
+                        yield (new ReasoningStart(
+                            $this->generateEventId(),
+                            $reasoningId,
+                            time(),
+                        ))->withInvocationId($invocationId);
+                    }
+
+                    yield (new ReasoningDelta(
+                        $this->generateEventId(),
+                        $reasoningId,
+                        $reasoning,
+                        time(),
+                    ))->withInvocationId($invocationId);
+                }
+            }
+
+            if ($reasoningId !== null && ((isset($delta['content']) && $delta['content'] !== '') || isset($delta['tool_calls']))) {
+                yield (new ReasoningEnd(
                     $this->generateEventId(),
-                    $messageId,
-                    $reasoning,
+                    $reasoningId,
                     time(),
                 ))->withInvocationId($invocationId);
+
+                $reasoningId = null;
             }
 
             if (isset($delta['content']) && $delta['content'] !== '') {
@@ -207,7 +236,7 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
 
             if (isset($delta['tool_calls'])) {
                 foreach ($delta['tool_calls'] as $tcDelta) {
-                    $idx = $tcDelta['index'];
+                    $idx = $tcDelta['index'] ?? $this->inferToolCallIndex($pendingToolCalls, $tcDelta);
 
                     if (! isset($pendingToolCalls[$idx])) {
                         $pendingToolCalls[$idx] = [
@@ -215,10 +244,14 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
                             'name' => $tcDelta['function']['name'] ?? '',
                             'arguments' => '',
                         ];
+
+                        yield from $this->toolInputStart($invocationId, $pendingToolCalls[$idx]['id'], $pendingToolCalls[$idx]['name']);
                     }
 
                     if (isset($tcDelta['function']['arguments'])) {
                         $pendingToolCalls[$idx]['arguments'] .= $tcDelta['function']['arguments'];
+
+                        yield from $this->toolInputDelta($invocationId, $pendingToolCalls[$idx]['id'], $pendingToolCalls[$idx]['name'], $tcDelta['function']['arguments']);
                     }
                 }
             }
@@ -232,6 +265,14 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
             }
         }
 
+        if ($reasoningId !== null) {
+            yield (new ReasoningEnd(
+                $this->generateEventId(),
+                $reasoningId,
+                time(),
+            ))->withInvocationId($invocationId);
+        }
+
         if ($textStartEmitted) {
             yield (new TextEnd(
                 $this->generateEventId(),
@@ -240,7 +281,8 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
             ))->withInvocationId($invocationId);
         }
 
-        if (filled($pendingToolCalls) && $finishReason === 'tool_calls') {
+        // Some servers finish a tool turn with "stop" rather than "tool_calls".
+        if (filled($pendingToolCalls) && in_array($finishReason, ['tool_calls', 'stop'], true)) {
             $toolCalls = $this->mapStreamToolCalls($pendingToolCalls);
 
             foreach ($toolCalls as $toolCall) {
@@ -255,9 +297,12 @@ class ReasoningOpenAiCompatibleGateway extends OpenAiCompatibleGateway
         return new StepResponse(
             text: $currentText,
             toolCalls: $toolCalls,
-            finishReason: $this->extractFinishReason(['finish_reason' => $finishReason ?? '']),
-            usage: $usage ?? new Usage(0, 0),
+            finishReason: $toolCalls !== []
+                ? FinishReason::ToolCalls
+                : $this->extractFinishReason(['finish_reason' => $finishReason ?? '']),
+            usage: $usage ?? new TextUsage(0, 0),
             meta: new Meta($provider->name(), $responseModel),
+            replayBlocks: $currentReasoning === '' ? [] : [['type' => 'reasoning', $reasoningField => $currentReasoning]],
         );
     }
 }

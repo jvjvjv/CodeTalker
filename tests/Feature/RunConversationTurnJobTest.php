@@ -27,7 +27,7 @@ use Laravel\Ai\Gateway\StepResponse;
 use Laravel\Ai\Gateway\TextGenerationOptions;
 use Laravel\Ai\Responses\Data\FinishReason;
 use Laravel\Ai\Responses\Data\Meta;
-use Laravel\Ai\Responses\Data\Usage;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Streaming\Events\Error;
 use Laravel\Ai\Streaming\Events\StreamEnd;
 use Laravel\Ai\Streaming\Events\StreamStart;
@@ -160,11 +160,11 @@ class RunConversationTurnJobTest extends TestCase
                 yield (new TextDelta(uniqid('', true), 'm1', 'lo', time()))
                     ->withInvocationId($invocationId);
 
-                yield (new StreamEnd(uniqid('', true), 'stop', new Usage(), time()))
+                yield (new StreamEnd(uniqid('', true), 'stop', new TextUsage(), time()))
                     ->withInvocationId($invocationId);
 
                 return new StepResponse(
-                    'Hello', [], FinishReason::Stop, new Usage(), new Meta($provider->name(), $model),
+                    'Hello', [], FinishReason::Stop, new TextUsage(), new Meta($provider->name(), $model),
                 );
             }
         });
@@ -215,7 +215,7 @@ class RunConversationTurnJobTest extends TestCase
                 yield (new Error(uniqid('', true), 'unknown_error', 'Context size has been exceeded.', false, time()))
                     ->withInvocationId($invocationId);
 
-                return new StepResponse('', [], FinishReason::Stop, new Usage(), new Meta($provider->name(), $model));
+                return new StepResponse('', [], FinishReason::Stop, new TextUsage(), new Meta($provider->name(), $model));
             }
         });
 
