@@ -2,6 +2,7 @@
 
 namespace Jvjvjv\CodeTalker\Services\Conversation;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use LogicException;
@@ -39,11 +40,15 @@ use Throwable;
 class CodeTalkerConversationStore implements ConversationStore
 {
     /**
-     * This package records no participant type or agent per conversation, so
-     * both are ignored: a conversation belongs to a user, whatever runs it.
+     * Conversations belong to a user, so any other kind of participant has
+     * none. The agent is ignored: none is recorded per conversation.
      */
     public function latestConversationId(string $participantType, string|int $participantId, string $agent): ?string
     {
+        if (!$this->isUserType($participantType)) {
+            return null;
+        }
+
         $id = AiConversation::query()
             ->where('user_id', $participantId)
             ->orderByDesc('updated_at')
@@ -86,7 +91,7 @@ class CodeTalkerConversationStore implements ConversationStore
     ): string {
         return (string) AiConversationMessage::create([
             'ai_conversation_id' => $conversationId,
-            'user_id' => $participantId,
+            'user_id' => $this->userIdFor($participantType, $participantId),
             'role' => 'user',
             'agent' => $agent,
             'content' => $message->content,
@@ -108,7 +113,7 @@ class CodeTalkerConversationStore implements ConversationStore
     ): ?string {
         return (string) AiConversationMessage::create([
             'ai_conversation_id' => $conversationId,
-            'user_id' => $participantId,
+            'user_id' => $this->userIdFor($participantType, $participantId),
             'role' => 'assistant',
             'agent' => $prompt->agent::class,
             'content' => $response->text,
@@ -145,6 +150,36 @@ class CodeTalkerConversationStore implements ConversationStore
             ->reverse()
             ->values()
             ->flatMap(fn (AiConversationMessage $record): array => $this->toMessages($record));
+    }
+
+    /**
+     * The key to store in `user_id`, which only ever refers to the host's user
+     * model. Another model's key would name an unrelated user.
+     *
+     * @throws InvalidArgumentException when the participant is not a user
+     */
+    private function userIdFor(?string $participantType, string|int|null $participantId): string|int|null
+    {
+        if ($participantType !== null && !$this->isUserType($participantType)) {
+            throw new InvalidArgumentException(
+                "Code Talker conversations belong to the configured user model; [{$participantType}] cannot take part in one."
+            );
+        }
+
+        return $participantId;
+    }
+
+    /**
+     * Whether a participant type (a class name or its morph alias) is the
+     * host's user model.
+     */
+    private function isUserType(string $participantType): bool
+    {
+        return is_a(
+            Relation::getMorphedModel($participantType) ?? $participantType,
+            (string) config('code-talker.user_model'),
+            true,
+        );
     }
 
     /**

@@ -2,6 +2,8 @@
 
 namespace Jvjvjv\CodeTalker\Tests\Feature;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Foundation\Auth\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Jvjvjv\CodeTalker\Models\AiPersona;
 use Jvjvjv\CodeTalker\Models\AiConversation;
@@ -288,8 +290,48 @@ class CodeTalkerConversationStoreTest extends TestCase
 
         AiConversation::whereKey($older->id)->update(['updated_at' => now()->subDay()]);
 
-        $this->assertSame((string) $newer->id, $this->store()->latestConversationId('user', 7, CodeTalkerAgent::class));
-        $this->assertNull($this->store()->latestConversationId('user', 999, CodeTalkerAgent::class));
+        $this->assertSame((string) $newer->id, $this->store()->latestConversationId(User::class, 7, CodeTalkerAgent::class));
+        $this->assertNull($this->store()->latestConversationId(User::class, 999, CodeTalkerAgent::class));
+    }
+
+    public function test_a_morph_alias_of_the_user_model_is_a_user(): void
+    {
+        $conversation = $this->makeConversation();
+        $conversation->forceFill(['user_id' => 7])->save();
+
+        $previous = Relation::morphMap();
+        Relation::morphMap(['member' => User::class]);
+
+        try {
+            $this->assertSame(
+                (string) $conversation->id,
+                $this->store()->latestConversationId('member', 7, CodeTalkerAgent::class),
+            );
+        } finally {
+            Relation::morphMap($previous, false);
+        }
+    }
+
+    /**
+     * laravel/ai accepts any model as a participant. One that shares a user's
+     * key must not be taken for that user.
+     */
+    public function test_a_participant_that_is_not_a_user_never_matches_a_user(): void
+    {
+        $conversation = $this->makeConversation();
+        $conversation->forceFill(['user_id' => 7])->save();
+
+        $this->assertNull($this->store()->latestConversationId(AiPersona::class, 7, CodeTalkerAgent::class));
+
+        try {
+            $this->store()->storeUserMessage(
+                (string) $conversation->id, AiPersona::class, 7, CodeTalkerAgent::class, new UserMessage('Hello'),
+            );
+            $this->fail('Expected a participant that is not a user to be refused.');
+        } catch (\InvalidArgumentException) {
+        }
+
+        $this->assertSame(0, AiConversationMessage::count());
     }
 
     // ------------------------------------------------------------------ agent
