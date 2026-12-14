@@ -464,11 +464,12 @@ supply — open one with `AiPersonaConversationService::startConversation()` fir
 
 ### Two writers
 
-`continue()` attaches a conversation participant, which arms laravel/ai's
-remembering middleware. That middleware persists both messages of a turn. If you
+`continue()` gives the agent a current conversation, which arms laravel/ai's
+remembering middleware, with or without a participant. That middleware persists both messages of a turn. If you
 *also* drive `AiPersonaConversationService`, every turn is written twice.
 
-The package's own chat flow avoids this by resuming without a participant:
+The package's own chat flow avoids this by replaying history without making the
+conversation current (`currentConversation()` stays `null`):
 
 ```php
 $agent->withStoredConversation((string) $conversation->id);
