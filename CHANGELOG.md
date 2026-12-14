@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.21.0] — 2026-12-14
+
+Moves to `laravel/ai` 1.6 and `laravel/mcp` 1.2, the versions Composer can install without security advisories, and applies a tool's `shouldRegister()` check in chat turns and operator runs.
+
+### Breaking Changes
+- `laravel/ai` `^1.6` and `laravel/mcp` `^1.2.1` are now required. An app that constrains either package, extends their classes, or implements their contracts must move to 1.x too.
+- A tool granted in `allowed_tools` is offered to the model only when its `shouldRegister()` also returns true, in persona turns, operator runs and tool listings scoped to one system. Read identity from the injected `ToolContext`, because the check also runs in queue workers and the console.
+- `scan-memories` is no longer offered to a conversation with neither a user nor a visitor email, or to any operator run.
+- Gemini requests go to the Interactions API. Gemini settings in `config.provider_options` must use its field names, such as `thinking_level` instead of `thinkingConfig`.
+- Thinking levels on Gemini 2.5 are sent as `low`, `medium` or `high` instead of a token budget. `off` on Gemini 2.5 Flash sends `low` and hides the reasoning, where it previously stopped thinking.
+- `CodeTalkerConversationStore` follows the `laravel/ai` 1.x `ConversationStore` contract, so its method signatures changed. Update any subclass or direct call. It accepts only the configured `user_model` as a participant.
+- An agent resumed with `withStoredConversation()` returns `null` from `currentConversation()`.
+- `continue()` without a participant now persists the turn. Use `withStoredConversation()` to replay history without writing.
+- Recorded input tokens for `openai-compatible` and `lm-studio` systems leave out tokens the server reports as cached, as they already did for the other providers.
+
+### New Features
+- The log entry for a failed turn or memory analysis includes the underlying connection error, with credentials masked.
+
+### Bug Fixes
+- The package can be installed again on Composer versions that refuse releases with security advisories.
+- Tool calls from `openai-compatible` servers that omit the call index, or that finish a tool turn with `stop`, are run instead of dropped.
+
+### Known Issues
+- Google does not document thinking levels for Gemini 2.5 Flash and 2.5 Pro on the Interactions API. If a request is refused, leave `thinking_level` unset on that system.
+
 ## [0.20.0] — 2026-11-18
 
 Adds the migration a fresh install needs to open a conversation, and tightens error reporting, memory scoping, the web tools, remote MCP syncing and management validation.
