@@ -8,6 +8,7 @@ use LogicException;
 use Jvjvjv\CodeTalker\Models\AiConversation;
 use Jvjvjv\CodeTalker\Models\AiConversationMessage;
 use Laravel\Ai\Contracts\ConversationStore;
+use Laravel\Ai\Exceptions\ApprovalMismatchException;
 use Laravel\Ai\Files\File;
 use Laravel\Ai\Messages\AssistantMessage;
 use Laravel\Ai\Messages\Message;
@@ -17,6 +18,7 @@ use Laravel\Ai\Prompts\AgentPrompt;
 use Laravel\Ai\Responses\AgentResponse;
 use Laravel\Ai\Responses\Data\ToolCall;
 use Laravel\Ai\Responses\Data\ToolResult;
+use Throwable;
 
 /**
  * laravel/ai's conversation store, backed by this package's tables.
@@ -36,10 +38,14 @@ use Laravel\Ai\Responses\Data\ToolResult;
  */
 class CodeTalkerConversationStore implements ConversationStore
 {
-    public function latestConversationId(string|int $userId): ?string
+    /**
+     * This package records no participant type or agent per conversation, so
+     * both are ignored: a conversation belongs to a user, whatever runs it.
+     */
+    public function latestConversationId(string $participantType, string|int $participantId, string $agent): ?string
     {
         $id = AiConversation::query()
-            ->where('user_id', $userId)
+            ->where('user_id', $participantId)
             ->orderByDesc('updated_at')
             ->value('id');
 
@@ -57,8 +63,12 @@ class CodeTalkerConversationStore implements ConversationStore
      *
      * @throws LogicException always
      */
-    public function storeConversation(string|int|null $userId, string $title): string
-    {
+    public function storeConversation(
+        ?string $participantType,
+        string|int|null $participantId,
+        string $title,
+        ?string $id = null,
+    ): string {
         throw new LogicException(
             'Code Talker conversations cannot be created from a conversation store, because they '
             . 'require an AiSystem. Open one with AiPersonaConversationService::startConversation() '
@@ -67,27 +77,38 @@ class CodeTalkerConversationStore implements ConversationStore
         );
     }
 
-    public function storeUserMessage(string $conversationId, string|int|null $userId, AgentPrompt $prompt): string
-    {
-        return (string) AiConversationMessage::create([
-            'ai_conversation_id' => $conversationId,
-            'user_id' => $userId,
-            'role' => 'user',
-            'agent' => $prompt->agent::class,
-            'content' => $prompt->prompt,
-            'attachments' => $prompt->attachments->toArray(),
-        ])->id;
-    }
-
-    public function storeAssistantMessage(
+    public function storeUserMessage(
         string $conversationId,
-        string|int|null $userId,
-        AgentPrompt $prompt,
-        AgentResponse $response,
+        ?string $participantType,
+        string|int|null $participantId,
+        string $agent,
+        UserMessage $message,
     ): string {
         return (string) AiConversationMessage::create([
             'ai_conversation_id' => $conversationId,
-            'user_id' => $userId,
+            'user_id' => $participantId,
+            'role' => 'user',
+            'agent' => $agent,
+            'content' => $message->content,
+            'attachments' => $message->attachments->toArray(),
+        ])->id;
+    }
+
+    /**
+     * A failed run is stored as far as it got. The exception's text is left
+     * out: it can carry request detail, and the caller receives it anyway.
+     */
+    public function storeAssistantMessage(
+        string $conversationId,
+        ?string $participantType,
+        string|int|null $participantId,
+        AgentPrompt $prompt,
+        AgentResponse $response,
+        ?Throwable $exception = null,
+    ): ?string {
+        return (string) AiConversationMessage::create([
+            'ai_conversation_id' => $conversationId,
+            'user_id' => $participantId,
             'role' => 'assistant',
             'agent' => $prompt->agent::class,
             'content' => $response->text,
@@ -96,6 +117,17 @@ class CodeTalkerConversationStore implements ConversationStore
             'usage' => $response->usage?->toArray(),
             'metadata' => $response->meta?->toArray(),
         ])->id;
+    }
+
+    /**
+     * Not supported: no tool this package builds asks for approval, so no turn
+     * is ever stored paused.
+     *
+     * @throws ApprovalMismatchException always
+     */
+    public function storeApprovalResults(string $conversationId, array $toolResults): void
+    {
+        throw new ApprovalMismatchException('Code Talker conversations do not store turns paused for tool approval.', collect());
     }
 
     /**

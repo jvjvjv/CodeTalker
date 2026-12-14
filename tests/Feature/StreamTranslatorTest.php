@@ -5,7 +5,7 @@ namespace Jvjvjv\CodeTalker\Tests\Feature;
 use Jvjvjv\CodeTalker\Services\LaravelAi\StreamTranslator;
 use Jvjvjv\CodeTalker\Tests\TestCase;
 use Laravel\Ai\Responses\Data;
-use Laravel\Ai\Responses\Data\Usage;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Streaming\Events\Error;
 use Laravel\Ai\Streaming\Events\ReasoningDelta;
 use Laravel\Ai\Streaming\Events\StreamEnd;
@@ -23,7 +23,7 @@ class StreamTranslatorTest extends TestCase
 
     private function streamEnd(string $reason, int $in = 0, int $out = 0): StreamEnd
     {
-        return new StreamEnd('id-1', $reason, new Usage(promptTokens: $in, completionTokens: $out), time());
+        return new StreamEnd('id-1', $reason, new TextUsage(inputTokens: $in, outputTokens: $out), time());
     }
 
     public function test_text_and_reasoning_deltas_map_to_legacy_block_events(): void
@@ -156,5 +156,20 @@ class StreamTranslatorTest extends TestCase
             [['type' => 'error', 'message' => 'Provider exploded']],
             $translator->translate(new Error('e1', 'error', 'Provider exploded', false, time())),
         );
+    }
+
+    public function test_cached_input_tokens_are_left_out_of_the_input_count(): void
+    {
+        $translator = new StreamTranslator();
+
+        $translator->translate(new StreamEnd('id-1', 'stop', new TextUsage(
+            inputTokens: 100,
+            outputTokens: 5,
+            cacheReadInputTokens: 70,
+            cacheWriteInputTokens: 10,
+        ), time()));
+
+        $this->assertSame(20, $translator->inputTokens());
+        $this->assertSame(5, $translator->outputTokens());
     }
 }

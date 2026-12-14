@@ -57,13 +57,20 @@ final class RedactedException
      * turn: the message, location and trace are all kept, with credentials
      * masked in every URL they contain.
      *
-     * @return array{exception: class-string<Throwable>, error: string, at: string, trace: string}
+     * @return array{exception: class-string<Throwable>, error: string, cause?: string, at: string, trace: string}
      */
     public static function diagnostic(Throwable $e): array
     {
+        $cause = $e->getPrevious();
+
         return [
             'exception' => $e::class,
             'error' => WebFetcher::redactText($e->getMessage()),
+            // laravel/ai wraps a transport failure in an exception that names
+            // only the provider, so the host is found on the one beneath it.
+            ...($cause instanceof ConnectionException || $cause instanceof TransferException
+                ? ['cause' => WebFetcher::redactText($cause->getMessage())]
+                : []),
             'at' => $e->getFile() . ':' . $e->getLine(),
             'trace' => WebFetcher::redactText($e->getTraceAsString()),
         ];

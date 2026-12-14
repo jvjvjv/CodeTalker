@@ -38,7 +38,7 @@ use Laravel\Ai\Gateway\TextGenerationOptions;
 use Laravel\Ai\Responses\Data\FinishReason;
 use Laravel\Ai\Responses\Data\Meta;
 use Laravel\Ai\Responses\Data\ToolCall;
-use Laravel\Ai\Responses\Data\Usage;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Streaming\Events\Error;
 use Laravel\Ai\Streaming\Events\ReasoningDelta;
 use Laravel\Ai\Streaming\Events\StreamEnd;
@@ -923,11 +923,11 @@ class AiPersonaConversationServiceTest extends TestCase
                 yield (new TextDelta(uniqid('', true), 'm1', 'Done', time()))
                     ->withInvocationId($invocationId);
 
-                yield (new StreamEnd(uniqid('', true), 'stop', new Usage(), time()))
+                yield (new StreamEnd(uniqid('', true), 'stop', new TextUsage(), time()))
                     ->withInvocationId($invocationId);
 
                 return new StepResponse(
-                    'Done', [], FinishReason::Stop, new Usage(), new Meta($provider->name(), $model),
+                    'Done', [], FinishReason::Stop, new TextUsage(), new Meta($provider->name(), $model),
                 );
             }
         };

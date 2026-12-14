@@ -8,6 +8,7 @@ use Jvjvjv\CodeTalker\Models\AiConversation;
 use Jvjvjv\CodeTalker\Models\AiConversationMessage;
 use Jvjvjv\CodeTalker\Models\AiSystem;
 use Jvjvjv\CodeTalker\Services\Conversation\CodeTalkerConversationStore;
+use Jvjvjv\CodeTalker\Services\LaravelAi\AgentFactory;
 use Jvjvjv\CodeTalker\Services\LaravelAi\CodeTalkerAgent;
 use Jvjvjv\CodeTalker\Tests\TestCase;
 use Laravel\Ai\Contracts\ConversationStore;
@@ -274,7 +275,7 @@ class CodeTalkerConversationStoreTest extends TestCase
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessageMatches('/require an AiSystem/');
 
-        $this->store()->storeConversation(null, 'A stored conversation');
+        $this->store()->storeConversation(null, null, 'A stored conversation');
     }
 
     public function test_the_latest_conversation_is_found_per_user(): void
@@ -287,8 +288,8 @@ class CodeTalkerConversationStoreTest extends TestCase
 
         AiConversation::whereKey($older->id)->update(['updated_at' => now()->subDay()]);
 
-        $this->assertSame((string) $newer->id, $this->store()->latestConversationId(7));
-        $this->assertNull($this->store()->latestConversationId(999));
+        $this->assertSame((string) $newer->id, $this->store()->latestConversationId('user', 7, CodeTalkerAgent::class));
+        $this->assertNull($this->store()->latestConversationId('user', 999, CodeTalkerAgent::class));
     }
 
     // ------------------------------------------------------------------ agent
@@ -312,16 +313,54 @@ class CodeTalkerConversationStoreTest extends TestCase
 
     /**
      * The package reads history but keeps writing through TurnRecorder, which
-     * also persists partial turns. Attaching a participant would arm laravel/ai's
-     * remembering middleware and persist every turn a second time.
+     * also persists partial turns. A participant or a current conversation would
+     * arm laravel/ai's remembering middleware and persist every turn twice.
      */
-    public function test_replaying_history_does_not_attach_a_conversation_participant(): void
+    public function test_replaying_history_does_not_arm_the_remembering_middleware(): void
     {
         $agent = (new CodeTalkerAgent('test-provider'))->withStoredConversation('1');
 
         $this->assertFalse($agent->hasConversationParticipant());
         $this->assertNull($agent->conversationParticipant());
-        $this->assertSame('1', $agent->currentConversation());
+        $this->assertNull($agent->currentConversation());
+    }
+
+    public function test_running_an_agent_on_a_stored_conversation_writes_no_messages(): void
+    {
+        $conversation = $this->makeConversation();
+        $this->message($conversation, ['role' => 'user', 'content' => 'Stored turn']);
+
+        CodeTalkerAgent::fake(['Prompted reply', 'Streamed reply']);
+
+        $agent = $this->app->make(AgentFactory::class)
+            ->forSystem($conversation->aiSystem)
+            ->withStoredConversation((string) $conversation->id);
+
+        $agent->prompt('Hello');
+        iterator_to_array($agent->stream('Hello again'), false);
+
+        $this->assertSame(1, AiConversationMessage::where('ai_conversation_id', $conversation->id)->count());
+    }
+
+    /**
+     * Hosts that opt in with continue() write through the store.
+     */
+    public function test_continuing_a_conversation_stores_the_turn(): void
+    {
+        $conversation = $this->makeConversation();
+
+        CodeTalkerAgent::fake(['A reply']);
+
+        $this->app->make(AgentFactory::class)
+            ->forSystem($conversation->aiSystem)
+            ->continue((string) $conversation->id)
+            ->prompt('Hello');
+
+        $this->assertSame(
+            [['user', 'Hello'], ['assistant', 'A reply']],
+            AiConversationMessage::where('ai_conversation_id', $conversation->id)->orderBy('id')->get()
+                ->map(fn (AiConversationMessage $row): array => [$row->role, $row->content])->all(),
+        );
     }
 
     public function test_an_agent_with_no_conversation_returns_only_appended_messages(): void

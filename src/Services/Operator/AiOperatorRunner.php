@@ -115,8 +115,8 @@ class AiOperatorRunner
             'response_data' => [
                 'text' => $response->text,
                 'stop_reason' => $finishReason?->value,
-                'input_tokens' => $response->usage->promptTokens ?: null,
-                'output_tokens' => $response->usage->completionTokens ?: null,
+                'input_tokens' => $response->usage->uncachedInputTokens() ?: null,
+                'output_tokens' => $response->usage->outputTokens ?: null,
                 'model' => $system->model,
                 'tool_calls' => $response->toolCalls->map(fn ($call) => [
                     'id' => $call->id,
@@ -139,8 +139,8 @@ class AiOperatorRunner
             'ai_persona_id' => null,
             'user_id' => null,
             'feature' => $conversation->feature,
-            'input_tokens' => $response->usage->promptTokens ?: null,
-            'output_tokens' => $response->usage->completionTokens ?: null,
+            'input_tokens' => $response->usage->uncachedInputTokens() ?: null,
+            'output_tokens' => $response->usage->outputTokens ?: null,
             'model' => $system->model,
             'input_token_price_snapshot' => $pricingSnapshot['input_token_price_snapshot'],
             'output_token_price_snapshot' => $pricingSnapshot['output_token_price_snapshot'],
