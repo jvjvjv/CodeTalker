@@ -405,6 +405,53 @@ class CodeTalkerConversationStoreTest extends TestCase
         );
     }
 
+    /**
+     * Reading one conversation while writing another would file a turn under
+     * history it never saw, so the last mode chosen replaces the other.
+     */
+    public function test_replaying_and_continuing_replace_each_other(): void
+    {
+        $replayed = $this->makeConversation();
+        $continued = $this->makeConversation();
+        $this->message($replayed, ['role' => 'user', 'content' => 'From the replayed one']);
+        $this->message($continued, ['role' => 'user', 'content' => 'From the continued one']);
+
+        $user = (new User())->forceFill(['id' => 7]);
+        $continued->forceFill(['user_id' => 7])->save();
+
+        $history = static fn (CodeTalkerAgent $agent): array => collect($agent->messages())
+            ->map(fn ($message) => $message->content)->all();
+
+        $agent = (new CodeTalkerAgent('test-provider'))
+            ->continue((string) $continued->id, $user)
+            ->withStoredConversation((string) $replayed->id);
+
+        $this->assertSame(['From the replayed one'], $history($agent));
+        $this->assertNull($agent->currentConversation());
+        $this->assertFalse($agent->hasConversationParticipant());
+
+        $selectors = [
+            'continue' => fn (CodeTalkerAgent $a) => $a->continue((string) $continued->id),
+            'continueOrStart' => fn (CodeTalkerAgent $a) => $a->continueOrStart((string) $continued->id, $user),
+            'continueLastConversation' => fn (CodeTalkerAgent $a) => $a->continueLastConversation($user),
+        ];
+
+        foreach ($selectors as $name => $select) {
+            $agent = $select((new CodeTalkerAgent('test-provider'))->withStoredConversation((string) $replayed->id));
+
+            $this->assertSame(['From the continued one'], $history($agent), $name);
+            $this->assertSame((string) $continued->id, $agent->currentConversation(), $name);
+        }
+
+        foreach (['forParticipant', 'forUser'] as $name) {
+            $agent = (new CodeTalkerAgent('test-provider'))
+                ->withStoredConversation((string) $replayed->id)
+                ->{$name}($user);
+
+            $this->assertSame([], $history($agent), $name);
+        }
+    }
+
     public function test_an_agent_with_no_conversation_returns_only_appended_messages(): void
     {
         $agent = new CodeTalkerAgent('test-provider');

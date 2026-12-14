@@ -16,6 +16,13 @@ use Laravel\Mcp\Server\Tool;
 #[Description('A local tool that happens to share a remote name.')]
 class LocalShadowTool extends Tool
 {
+    public static bool $offered = true;
+
+    public function shouldRegister(): bool
+    {
+        return self::$offered;
+    }
+
     public function handle(Request $request): Response
     {
         return Response::text('local');

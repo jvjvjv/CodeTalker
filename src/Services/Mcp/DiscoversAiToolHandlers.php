@@ -5,6 +5,7 @@ namespace Jvjvjv\CodeTalker\Services\Mcp;
 use Jvjvjv\CodeTalker\Contracts\Mcp\AiToolHandlerContract;
 use Illuminate\Support\Facades\File;
 use Jvjvjv\CodeTalker\Support\ToolContext;
+use ReflectionMethod;
 use ReflectionNamedType;
 use Laravel\Mcp\Server\Tool;
 use ReflectionClass;
@@ -102,17 +103,28 @@ trait DiscoversAiToolHandlers
             return $parameterOverrides;
         }
 
-        foreach ($reflection->getConstructor()?->getParameters() ?? [] as $parameter) {
+        return $parameterOverrides + $this->toolContextArguments($reflection->getConstructor(), $context);
+    }
+
+    /**
+     * The given context, keyed by the name of each of the method's parameters
+     * typed ToolContext.
+     *
+     * @return array<string, ToolContext>
+     */
+    private function toolContextArguments(?ReflectionMethod $method, ToolContext $context): array
+    {
+        $arguments = [];
+
+        foreach ($method?->getParameters() ?? [] as $parameter) {
             $type = $parameter->getType();
 
-            if ($type instanceof ReflectionNamedType
-                && $type->getName() === ToolContext::class
-                && !array_key_exists($parameter->getName(), $parameterOverrides)) {
-                $parameterOverrides[$parameter->getName()] = $context;
+            if ($type instanceof ReflectionNamedType && $type->getName() === ToolContext::class) {
+                $arguments[$parameter->getName()] = $context;
             }
         }
 
-        return $parameterOverrides;
+        return $arguments;
     }
 
     /**

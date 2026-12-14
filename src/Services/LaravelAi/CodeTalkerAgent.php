@@ -31,6 +31,9 @@ class CodeTalkerAgent implements Agent, HasProviderOptions, HasTools, RemembersC
     // without the alias the stored history would never be read at all.
     use RemembersConversations {
         messages as private storedMessages;
+        forParticipant as private startForParticipant;
+        continue as private continueConversation;
+        continueLastConversation as private continueLatestConversation;
     }
 
     /**
@@ -107,13 +110,40 @@ class CodeTalkerAgent implements Agent, HasProviderOptions, HasTools, RemembersC
      * trait: currentConversation() stays null, or every turn would be written
      * twice.
      *
-     * Hosts wanting the framework's behaviour instead can call continue().
+     * Hosts wanting the framework's behaviour instead can call continue(). The
+     * two replace each other: whichever is called last decides.
      */
     public function withStoredConversation(string $conversationId): static
     {
         $this->replayedConversationId = $conversationId;
+        $this->conversationId = null;
+        $this->conversationUser = null;
 
         return $this;
+    }
+
+    // forUser() and continueOrStart() go through these, so all five of the
+    // framework's ways to choose a conversation end a replay.
+
+    public function forParticipant(object $participant): static
+    {
+        $this->replayedConversationId = null;
+
+        return $this->startForParticipant($participant);
+    }
+
+    public function continue(string $conversationId, ?object $as = null): static
+    {
+        $this->replayedConversationId = null;
+
+        return $this->continueConversation($conversationId, $as);
+    }
+
+    public function continueLastConversation(object $as): static
+    {
+        $this->replayedConversationId = null;
+
+        return $this->continueLatestConversation($as);
     }
 
     /**

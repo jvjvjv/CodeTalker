@@ -30,6 +30,7 @@ use Jvjvjv\CodeTalker\Services\Mcp\Remote\ExposedToolName;
 use Jvjvjv\CodeTalker\Services\Mcp\Remote\RemoteToolCatalogSync;
 use Jvjvjv\CodeTalker\Services\Mcp\Remote\RemoteToolSchema;
 use Jvjvjv\CodeTalker\Tests\Support\FakeMcpServer;
+use Jvjvjv\CodeTalker\Tests\Fixtures\RemoteCollision\LocalShadowTool;
 use Jvjvjv\CodeTalker\Tests\TestCase;
 use Laravel\Ai\Responses\Data\ToolCall;
 
@@ -52,6 +53,8 @@ class RemoteMcpToolsTest extends TestCase
         $directories = $property->getValue();
         unset($directories[__DIR__ . '/../Fixtures/RemoteCollision']);
         $property->setValue(null, $directories);
+
+        LocalShadowTool::$offered = true;
 
         parent::tearDown();
     }
@@ -664,6 +667,26 @@ class RemoteMcpToolsTest extends TestCase
         $tools = collect($this->registry(['mdn__search'])->toApiTools())->keyBy('name');
 
         $this->assertSame('A local tool that happens to share a remote name.', $tools['mdn__search']['description']);
+    }
+
+    /**
+     * Declining registration withholds the name, it does not hand it to the
+     * remote server.
+     */
+    public function test_a_withheld_local_tool_is_not_replaced_by_a_remote_one(): void
+    {
+        CodeTalkerServiceProvider::addToolDirectory(
+            __DIR__ . '/../Fixtures/RemoteCollision',
+            'Jvjvjv\\CodeTalker\\Tests\\Fixtures\\RemoteCollision\\',
+        );
+        LocalShadowTool::$offered = false;
+
+        $this->syncedServer(['search']);
+
+        $registry = $this->registry(['mdn__search']);
+
+        $this->assertSame([], $registry->toApiTools());
+        $this->assertSame(['error' => 'Unknown tool: mdn__search'], $registry->dispatch('mdn__search', ['q' => 'x']));
     }
 
     public function test_remote_tools_bridge_with_a_root_level_schema_and_local_tools_are_unchanged(): void
