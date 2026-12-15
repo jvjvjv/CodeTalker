@@ -2,12 +2,15 @@
 
 namespace Jvjvjv\CodeTalker\Tests\Feature;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Foundation\Auth\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Jvjvjv\CodeTalker\Models\AiPersona;
 use Jvjvjv\CodeTalker\Models\AiConversation;
 use Jvjvjv\CodeTalker\Models\AiConversationMessage;
 use Jvjvjv\CodeTalker\Models\AiSystem;
 use Jvjvjv\CodeTalker\Services\Conversation\CodeTalkerConversationStore;
+use Jvjvjv\CodeTalker\Services\LaravelAi\AgentFactory;
 use Jvjvjv\CodeTalker\Services\LaravelAi\CodeTalkerAgent;
 use Jvjvjv\CodeTalker\Tests\TestCase;
 use Laravel\Ai\Contracts\ConversationStore;
@@ -274,7 +277,7 @@ class CodeTalkerConversationStoreTest extends TestCase
         $this->expectException(\LogicException::class);
         $this->expectExceptionMessageMatches('/require an AiSystem/');
 
-        $this->store()->storeConversation(null, 'A stored conversation');
+        $this->store()->storeConversation(null, null, 'A stored conversation');
     }
 
     public function test_the_latest_conversation_is_found_per_user(): void
@@ -287,8 +290,48 @@ class CodeTalkerConversationStoreTest extends TestCase
 
         AiConversation::whereKey($older->id)->update(['updated_at' => now()->subDay()]);
 
-        $this->assertSame((string) $newer->id, $this->store()->latestConversationId(7));
-        $this->assertNull($this->store()->latestConversationId(999));
+        $this->assertSame((string) $newer->id, $this->store()->latestConversationId(User::class, 7, CodeTalkerAgent::class));
+        $this->assertNull($this->store()->latestConversationId(User::class, 999, CodeTalkerAgent::class));
+    }
+
+    public function test_a_morph_alias_of_the_user_model_is_a_user(): void
+    {
+        $conversation = $this->makeConversation();
+        $conversation->forceFill(['user_id' => 7])->save();
+
+        $previous = Relation::morphMap();
+        Relation::morphMap(['member' => User::class]);
+
+        try {
+            $this->assertSame(
+                (string) $conversation->id,
+                $this->store()->latestConversationId('member', 7, CodeTalkerAgent::class),
+            );
+        } finally {
+            Relation::morphMap($previous, false);
+        }
+    }
+
+    /**
+     * laravel/ai accepts any model as a participant. One that shares a user's
+     * key must not be taken for that user.
+     */
+    public function test_a_participant_that_is_not_a_user_never_matches_a_user(): void
+    {
+        $conversation = $this->makeConversation();
+        $conversation->forceFill(['user_id' => 7])->save();
+
+        $this->assertNull($this->store()->latestConversationId(AiPersona::class, 7, CodeTalkerAgent::class));
+
+        try {
+            $this->store()->storeUserMessage(
+                (string) $conversation->id, AiPersona::class, 7, CodeTalkerAgent::class, new UserMessage('Hello'),
+            );
+            $this->fail('Expected a participant that is not a user to be refused.');
+        } catch (\InvalidArgumentException) {
+        }
+
+        $this->assertSame(0, AiConversationMessage::count());
     }
 
     // ------------------------------------------------------------------ agent
@@ -312,16 +355,101 @@ class CodeTalkerConversationStoreTest extends TestCase
 
     /**
      * The package reads history but keeps writing through TurnRecorder, which
-     * also persists partial turns. Attaching a participant would arm laravel/ai's
-     * remembering middleware and persist every turn a second time.
+     * also persists partial turns. A participant or a current conversation would
+     * arm laravel/ai's remembering middleware and persist every turn twice.
      */
-    public function test_replaying_history_does_not_attach_a_conversation_participant(): void
+    public function test_replaying_history_does_not_arm_the_remembering_middleware(): void
     {
         $agent = (new CodeTalkerAgent('test-provider'))->withStoredConversation('1');
 
         $this->assertFalse($agent->hasConversationParticipant());
         $this->assertNull($agent->conversationParticipant());
-        $this->assertSame('1', $agent->currentConversation());
+        $this->assertNull($agent->currentConversation());
+    }
+
+    public function test_running_an_agent_on_a_stored_conversation_writes_no_messages(): void
+    {
+        $conversation = $this->makeConversation();
+        $this->message($conversation, ['role' => 'user', 'content' => 'Stored turn']);
+
+        CodeTalkerAgent::fake(['Prompted reply', 'Streamed reply']);
+
+        $agent = $this->app->make(AgentFactory::class)
+            ->forSystem($conversation->aiSystem)
+            ->withStoredConversation((string) $conversation->id);
+
+        $agent->prompt('Hello');
+        iterator_to_array($agent->stream('Hello again'), false);
+
+        $this->assertSame(1, AiConversationMessage::where('ai_conversation_id', $conversation->id)->count());
+    }
+
+    /**
+     * Hosts that opt in with continue() write through the store.
+     */
+    public function test_continuing_a_conversation_stores_the_turn(): void
+    {
+        $conversation = $this->makeConversation();
+
+        CodeTalkerAgent::fake(['A reply']);
+
+        $this->app->make(AgentFactory::class)
+            ->forSystem($conversation->aiSystem)
+            ->continue((string) $conversation->id)
+            ->prompt('Hello');
+
+        $this->assertSame(
+            [['user', 'Hello'], ['assistant', 'A reply']],
+            AiConversationMessage::where('ai_conversation_id', $conversation->id)->orderBy('id')->get()
+                ->map(fn (AiConversationMessage $row): array => [$row->role, $row->content])->all(),
+        );
+    }
+
+    /**
+     * Reading one conversation while writing another would file a turn under
+     * history it never saw, so the last mode chosen replaces the other.
+     */
+    public function test_replaying_and_continuing_replace_each_other(): void
+    {
+        $replayed = $this->makeConversation();
+        $continued = $this->makeConversation();
+        $this->message($replayed, ['role' => 'user', 'content' => 'From the replayed one']);
+        $this->message($continued, ['role' => 'user', 'content' => 'From the continued one']);
+
+        $user = (new User())->forceFill(['id' => 7]);
+        $continued->forceFill(['user_id' => 7])->save();
+
+        $history = static fn (CodeTalkerAgent $agent): array => collect($agent->messages())
+            ->map(fn ($message) => $message->content)->all();
+
+        $agent = (new CodeTalkerAgent('test-provider'))
+            ->continue((string) $continued->id, $user)
+            ->withStoredConversation((string) $replayed->id);
+
+        $this->assertSame(['From the replayed one'], $history($agent));
+        $this->assertNull($agent->currentConversation());
+        $this->assertFalse($agent->hasConversationParticipant());
+
+        $selectors = [
+            'continue' => fn (CodeTalkerAgent $a) => $a->continue((string) $continued->id),
+            'continueOrStart' => fn (CodeTalkerAgent $a) => $a->continueOrStart((string) $continued->id, $user),
+            'continueLastConversation' => fn (CodeTalkerAgent $a) => $a->continueLastConversation($user),
+        ];
+
+        foreach ($selectors as $name => $select) {
+            $agent = $select((new CodeTalkerAgent('test-provider'))->withStoredConversation((string) $replayed->id));
+
+            $this->assertSame(['From the continued one'], $history($agent), $name);
+            $this->assertSame((string) $continued->id, $agent->currentConversation(), $name);
+        }
+
+        foreach (['forParticipant', 'forUser'] as $name) {
+            $agent = (new CodeTalkerAgent('test-provider'))
+                ->withStoredConversation((string) $replayed->id)
+                ->{$name}($user);
+
+            $this->assertSame([], $history($agent), $name);
+        }
     }
 
     public function test_an_agent_with_no_conversation_returns_only_appended_messages(): void

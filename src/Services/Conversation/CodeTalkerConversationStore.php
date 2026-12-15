@@ -2,12 +2,14 @@
 
 namespace Jvjvjv\CodeTalker\Services\Conversation;
 
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use LogicException;
 use Jvjvjv\CodeTalker\Models\AiConversation;
 use Jvjvjv\CodeTalker\Models\AiConversationMessage;
 use Laravel\Ai\Contracts\ConversationStore;
+use Laravel\Ai\Exceptions\ApprovalMismatchException;
 use Laravel\Ai\Files\File;
 use Laravel\Ai\Messages\AssistantMessage;
 use Laravel\Ai\Messages\Message;
@@ -17,6 +19,7 @@ use Laravel\Ai\Prompts\AgentPrompt;
 use Laravel\Ai\Responses\AgentResponse;
 use Laravel\Ai\Responses\Data\ToolCall;
 use Laravel\Ai\Responses\Data\ToolResult;
+use Throwable;
 
 /**
  * laravel/ai's conversation store, backed by this package's tables.
@@ -36,10 +39,18 @@ use Laravel\Ai\Responses\Data\ToolResult;
  */
 class CodeTalkerConversationStore implements ConversationStore
 {
-    public function latestConversationId(string|int $userId): ?string
+    /**
+     * Conversations belong to a user, so any other kind of participant has
+     * none. The agent is ignored: none is recorded per conversation.
+     */
+    public function latestConversationId(string $participantType, string|int $participantId, string $agent): ?string
     {
+        if (!$this->isUserType($participantType)) {
+            return null;
+        }
+
         $id = AiConversation::query()
-            ->where('user_id', $userId)
+            ->where('user_id', $participantId)
             ->orderByDesc('updated_at')
             ->value('id');
 
@@ -57,8 +68,12 @@ class CodeTalkerConversationStore implements ConversationStore
      *
      * @throws LogicException always
      */
-    public function storeConversation(string|int|null $userId, string $title): string
-    {
+    public function storeConversation(
+        ?string $participantType,
+        string|int|null $participantId,
+        string $title,
+        ?string $id = null,
+    ): string {
         throw new LogicException(
             'Code Talker conversations cannot be created from a conversation store, because they '
             . 'require an AiSystem. Open one with AiPersonaConversationService::startConversation() '
@@ -67,27 +82,38 @@ class CodeTalkerConversationStore implements ConversationStore
         );
     }
 
-    public function storeUserMessage(string $conversationId, string|int|null $userId, AgentPrompt $prompt): string
-    {
-        return (string) AiConversationMessage::create([
-            'ai_conversation_id' => $conversationId,
-            'user_id' => $userId,
-            'role' => 'user',
-            'agent' => $prompt->agent::class,
-            'content' => $prompt->prompt,
-            'attachments' => $prompt->attachments->toArray(),
-        ])->id;
-    }
-
-    public function storeAssistantMessage(
+    public function storeUserMessage(
         string $conversationId,
-        string|int|null $userId,
-        AgentPrompt $prompt,
-        AgentResponse $response,
+        ?string $participantType,
+        string|int|null $participantId,
+        string $agent,
+        UserMessage $message,
     ): string {
         return (string) AiConversationMessage::create([
             'ai_conversation_id' => $conversationId,
-            'user_id' => $userId,
+            'user_id' => $this->userIdFor($participantType, $participantId),
+            'role' => 'user',
+            'agent' => $agent,
+            'content' => $message->content,
+            'attachments' => $message->attachments->toArray(),
+        ])->id;
+    }
+
+    /**
+     * A failed run is stored as far as it got. The exception's text is left
+     * out: it can carry request detail, and the caller receives it anyway.
+     */
+    public function storeAssistantMessage(
+        string $conversationId,
+        ?string $participantType,
+        string|int|null $participantId,
+        AgentPrompt $prompt,
+        AgentResponse $response,
+        ?Throwable $exception = null,
+    ): ?string {
+        return (string) AiConversationMessage::create([
+            'ai_conversation_id' => $conversationId,
+            'user_id' => $this->userIdFor($participantType, $participantId),
             'role' => 'assistant',
             'agent' => $prompt->agent::class,
             'content' => $response->text,
@@ -96,6 +122,17 @@ class CodeTalkerConversationStore implements ConversationStore
             'usage' => $response->usage?->toArray(),
             'metadata' => $response->meta?->toArray(),
         ])->id;
+    }
+
+    /**
+     * Not supported: no tool this package builds asks for approval, so no turn
+     * is ever stored paused.
+     *
+     * @throws ApprovalMismatchException always
+     */
+    public function storeApprovalResults(string $conversationId, array $toolResults): void
+    {
+        throw new ApprovalMismatchException('Code Talker conversations do not store turns paused for tool approval.', collect());
     }
 
     /**
@@ -113,6 +150,36 @@ class CodeTalkerConversationStore implements ConversationStore
             ->reverse()
             ->values()
             ->flatMap(fn (AiConversationMessage $record): array => $this->toMessages($record));
+    }
+
+    /**
+     * The key to store in `user_id`, which only ever refers to the host's user
+     * model. Another model's key would name an unrelated user.
+     *
+     * @throws InvalidArgumentException when the participant is not a user
+     */
+    private function userIdFor(?string $participantType, string|int|null $participantId): string|int|null
+    {
+        if ($participantType !== null && !$this->isUserType($participantType)) {
+            throw new InvalidArgumentException(
+                "Code Talker conversations belong to the configured user model; [{$participantType}] cannot take part in one."
+            );
+        }
+
+        return $participantId;
+    }
+
+    /**
+     * Whether a participant type (a class name or its morph alias) is the
+     * host's user model.
+     */
+    private function isUserType(string $participantType): bool
+    {
+        return is_a(
+            Relation::getMorphedModel($participantType) ?? $participantType,
+            (string) config('code-talker.user_model'),
+            true,
+        );
     }
 
     /**

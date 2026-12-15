@@ -149,8 +149,7 @@ class ThinkingMappingTest extends TestCase
      */
     public static function geminiCases(): array
     {
-        $level = static fn (string $level): array => ['thinkingConfig' => ['thinkingLevel' => $level, 'includeThoughts' => true]];
-        $budget = static fn (int $tokens): array => ['thinkingConfig' => ['thinkingBudget' => $tokens, 'includeThoughts' => true]];
+        $level = static fn (string $level): array => ['thinking_level' => $level, 'thinking_summaries' => 'auto'];
 
         return [
             'gemini 3 pro high' => ['gemini-3-pro-preview', 'high', $level('high')],
@@ -160,10 +159,11 @@ class ThinkingMappingTest extends TestCase
             'gemini 3.1 pro off clamps to low' => ['gemini-3.1-pro-preview', 'off', $level('low')],
             'gemini 3 flash medium' => ['gemini-3-flash', 'medium', $level('medium')],
             'gemini 3 flash off clamps to minimal' => ['gemini-3-flash', 'off', $level('minimal')],
-            'gemini 2.5 pro medium budget' => ['gemini-2.5-pro', 'medium', $budget(4096)],
-            'gemini 2.5 pro off clamps to minimal' => ['gemini-2.5-pro', 'off', $budget(512)],
-            'gemini 2.5 flash off' => ['gemini-2.5-flash', 'off', ['thinkingConfig' => ['thinkingBudget' => 0]]],
-            'gemini 2.5 flash-lite max' => ['models/gemini-2.5-flash-lite', 'max', $budget(24576)],
+            'gemini 2.5 pro medium' => ['gemini-2.5-pro', 'medium', $level('medium')],
+            'gemini 2.5 pro off clamps to low' => ['gemini-2.5-pro', 'off', $level('low')],
+            'gemini 2.5 flash off clamps to low' => ['gemini-2.5-flash', 'off', $level('low')],
+            'gemini 2.5 flash-lite off' => ['gemini-2.5-flash-lite', 'off', []],
+            'gemini 2.5 flash-lite max clamps to high' => ['models/gemini-2.5-flash-lite', 'max', $level('high')],
             'gemini 2.0 has no thinking' => ['gemini-2.0-flash', 'high', []],
             'unknown gemini model' => ['gemini-4-ultra', 'max', $level('high')],
         ];
@@ -224,8 +224,9 @@ class ThinkingMappingTest extends TestCase
     public function test_gemini_thinking_config_reaches_the_generation_config_on_the_wire(): void
     {
         Http::fake(['*' => Http::response([
-            'candidates' => [['content' => ['role' => 'model', 'parts' => [['text' => 'Hi']]], 'finishReason' => 'STOP']],
-            'usageMetadata' => ['promptTokenCount' => 1, 'candidatesTokenCount' => 1],
+            'status' => 'completed',
+            'steps' => [['type' => 'model_output', 'content' => [['type' => 'text', 'text' => 'Hi']]]],
+            'usage' => ['total_input_tokens' => 1, 'total_output_tokens' => 1],
         ])]);
 
         $system = new AiSystem([
@@ -239,7 +240,9 @@ class ThinkingMappingTest extends TestCase
 
         $this->app->make(AgentFactory::class)->forSystem($system)->prompt('Hello');
 
-        Http::assertSent(fn (Request $request): bool => ($request->data()['generationConfig']['thinkingConfig'] ?? null)
-            === ['thinkingLevel' => 'medium', 'includeThoughts' => true]);
+        Http::assertSent(fn (Request $request): bool => array_intersect_key(
+            $request->data()['generation_config'] ?? [],
+            ['thinking_level' => true, 'thinking_summaries' => true],
+        ) === ['thinking_level' => 'medium', 'thinking_summaries' => 'auto']);
     }
 }

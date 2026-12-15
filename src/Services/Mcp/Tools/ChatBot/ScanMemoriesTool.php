@@ -28,11 +28,13 @@ class ScanMemoriesTool extends Tool
     /**
      * Only advertise this tool when there is a user identity to scope memories by.
      *
-     * Consulted by the external MCP server when listing tools (laravel/mcp's
-     * {@see \Laravel\Mcp\Server\Primitive::eligibleForRegistration()}). On the
-     * MCP transport the ToolContext is built from the authenticated caller, so
-     * an anonymous caller never sees this tool. This is not consulted by the
-     * local chat loop, which gates tools via AiSystem::allowed_tools instead.
+     * Consulted through laravel/mcp's
+     * {@see \Laravel\Mcp\Server\Primitive::eligibleForRegistration()} on the
+     * external MCP server when listing tools, and by ChatBotToolRegistry for a
+     * tool granted in AiSystem::allowed_tools. On the MCP transport the
+     * ToolContext is built from the authenticated caller; in the local chat
+     * loop and operator runs it is built from the conversation. Either way, a
+     * context with no user id and no visitor email never sees this tool.
      */
     public function shouldRegister(): bool
     {

@@ -32,7 +32,7 @@ use Laravel\Ai\Gateway\StepResponse;
 use Laravel\Ai\Gateway\TextGenerationOptions;
 use Laravel\Ai\Responses\Data\FinishReason;
 use Laravel\Ai\Responses\Data\Meta;
-use Laravel\Ai\Responses\Data\Usage;
+use Laravel\Ai\Responses\Data\TextUsage;
 use Laravel\Ai\Streaming\Events\StreamEnd;
 use Laravel\Ai\Streaming\Events\StreamStart;
 use Laravel\Ai\Streaming\Events\TextDelta;
@@ -325,10 +325,10 @@ class ConversationTurnCorrectnessTest extends TestCase
                     ->withInvocationId($invocationId);
                 yield (new TextDelta(uniqid('', true), 'm1', $text, time()))
                     ->withInvocationId($invocationId);
-                yield (new StreamEnd(uniqid('', true), 'length', new Usage(), time()))
+                yield (new StreamEnd(uniqid('', true), 'length', new TextUsage(), time()))
                     ->withInvocationId($invocationId);
 
-                return new StepResponse($text, [], FinishReason::Length, new Usage(), new Meta($provider->name(), $model));
+                return new StepResponse($text, [], FinishReason::Length, new TextUsage(), new Meta($provider->name(), $model));
             }
         });
 
@@ -375,10 +375,10 @@ class ConversationTurnCorrectnessTest extends TestCase
             ): Generator {
                 yield (new StreamStart(uniqid('', true), $provider->name(), $model, time()))
                     ->withInvocationId($invocationId);
-                yield (new StreamEnd(uniqid('', true), 'length', new Usage(), time()))
+                yield (new StreamEnd(uniqid('', true), 'length', new TextUsage(), time()))
                     ->withInvocationId($invocationId);
 
-                return new StepResponse('', [], FinishReason::Length, new Usage(), new Meta($provider->name(), $model));
+                return new StepResponse('', [], FinishReason::Length, new TextUsage(), new Meta($provider->name(), $model));
             }
         });
 

@@ -4,6 +4,7 @@ namespace Jvjvjv\CodeTalker\Services\LaravelAi;
 
 use Laravel\Ai\Concerns\RemembersConversations;
 use Laravel\Ai\Contracts\Agent;
+use Laravel\Ai\Contracts\ConversationStore;
 use Laravel\Ai\Contracts\HasProviderOptions;
 use Laravel\Ai\Contracts\HasTools;
 use Laravel\Ai\Contracts\RemembersConversations as RemembersConversationsContract;
@@ -30,7 +31,16 @@ class CodeTalkerAgent implements Agent, HasProviderOptions, HasTools, RemembersC
     // without the alias the stored history would never be read at all.
     use RemembersConversations {
         messages as private storedMessages;
+        forParticipant as private startForParticipant;
+        continue as private continueConversation;
+        continueLastConversation as private continueLatestConversation;
     }
+
+    /**
+     * The conversation whose stored history is replayed, kept apart from the
+     * trait's own conversation id. See withStoredConversation().
+     */
+    private ?string $replayedConversationId = null;
 
     /**
      * @param array<int, Message> $messages
@@ -77,27 +87,63 @@ class CodeTalkerAgent implements Agent, HasProviderOptions, HasTools, RemembersC
      */
     public function messages(): iterable
     {
-        return [...$this->storedMessages(), ...$this->messages];
+        $stored = $this->replayedConversationId !== null
+            ? app(ConversationStore::class)->getLatestConversationMessages(
+                $this->replayedConversationId,
+                $this->maxConversationMessages(),
+            )->all()
+            : $this->storedMessages();
+
+        return [...$stored, ...$this->messages];
     }
 
     /**
      * Replay a stored conversation's history without arming the framework's
      * remembering middleware.
      *
-     * That middleware attaches only when a conversation participant is present,
-     * and it persists both messages of a turn from a `then()` callback that
-     * fires after the stream is fully consumed — which never happens when the
-     * turn runner breaks out early on a client abort or the duration guard. So
-     * this package reads history through the store and keeps writing through
-     * TurnRecorder, which persists partial turns too.
+     * That middleware persists a turn whenever the agent has a participant or a
+     * current conversation, from a `then()` callback that fires after the
+     * stream is fully consumed — which never happens when the turn runner
+     * breaks out early on a client abort or the duration guard. So this package
+     * reads history through the store and keeps writing through TurnRecorder,
+     * which persists partial turns too. The id is therefore held outside the
+     * trait: currentConversation() stays null, or every turn would be written
+     * twice.
      *
-     * Hosts wanting the framework's behaviour instead can call continue().
+     * Hosts wanting the framework's behaviour instead can call continue(). The
+     * two replace each other: whichever is called last decides.
      */
     public function withStoredConversation(string $conversationId): static
     {
-        $this->conversationId = $conversationId;
+        $this->replayedConversationId = $conversationId;
+        $this->conversationId = null;
+        $this->conversationUser = null;
 
         return $this;
+    }
+
+    // forUser() and continueOrStart() go through these, so all five of the
+    // framework's ways to choose a conversation end a replay.
+
+    public function forParticipant(object $participant): static
+    {
+        $this->replayedConversationId = null;
+
+        return $this->startForParticipant($participant);
+    }
+
+    public function continue(string $conversationId, ?object $as = null): static
+    {
+        $this->replayedConversationId = null;
+
+        return $this->continueConversation($conversationId, $as);
+    }
+
+    public function continueLastConversation(object $as): static
+    {
+        $this->replayedConversationId = null;
+
+        return $this->continueLatestConversation($as);
     }
 
     /**

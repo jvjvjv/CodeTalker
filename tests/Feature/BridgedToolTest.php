@@ -16,7 +16,8 @@ class BridgedToolTest extends TestCase
 {
     private function registry(array $allowedTools): ChatBotToolRegistry
     {
-        $conversation = new AiConversation(['feature' => 'persona:test']);
+        // A user id, so scan-memories passes its shouldRegister() identity check.
+        $conversation = new AiConversation(['feature' => 'persona:test', 'user_id' => 1]);
 
         return new ChatBotToolRegistry($conversation, $allowedTools);
     }

@@ -15,6 +15,7 @@ use Jvjvjv\CodeTalker\Services\Mcp\Remote\RemoteToolHandler;
 use Jvjvjv\CodeTalker\Support\ToolContext;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Server\Tool;
+use ReflectionMethod;
 
 class ChatBotToolRegistry implements AiToolRegistryContract
 {
@@ -76,14 +77,40 @@ class ChatBotToolRegistry implements AiToolRegistryContract
         $allowedToolNames = array_values(array_unique(array_map('strval', $allowedToolNames)));
         $allowedLookup = array_fill_keys($allowedToolNames, true);
 
+        // A granted tool must also pass its own shouldRegister(), as it would on
+        // the MCP transport. The isset() short-circuit means only granted tools
+        // are checked. Remote handlers are not Tools and are added afterwards;
+        // every discovered name stays reserved, so withholding a local tool does
+        // not hand its name to a remote one.
         $this->handlers = $this->withRemoteHandlers(
             array_filter(
                 $handlers,
-                static fn (object $handler, string $name): bool => isset($allowedLookup[$name]),
+                fn (object $handler, string $name): bool => isset($allowedLookup[$name])
+                    && (!$handler instanceof Tool || $this->passesRegistration($handler, $parameterOverrides['context'])),
                 ARRAY_FILTER_USE_BOTH,
             ),
             $allowedToolNames,
+            $handlers,
         );
+    }
+
+    /**
+     * Run the tool's shouldRegister() against this run's context.
+     *
+     * laravel/mcp resolves the method's parameters from the container, whose
+     * ToolContext describes the signed-in user: nobody in a queue worker, and
+     * the administrator in an operator run they started. A ToolContext asked
+     * for there is passed explicitly instead.
+     */
+    private function passesRegistration(Tool $tool, mixed $context): bool
+    {
+        $arguments = $context instanceof ToolContext && method_exists($tool, 'shouldRegister')
+            ? $this->toolContextArguments(new ReflectionMethod($tool, 'shouldRegister'), $context)
+            : [];
+
+        return $arguments === []
+            ? $tool->eligibleForRegistration()
+            : (bool) app()->call([$tool, 'shouldRegister'], $arguments);
     }
 
     /**
@@ -92,14 +119,15 @@ class ChatBotToolRegistry implements AiToolRegistryContract
      *
      * @param array<string, Tool|AiToolHandlerContract> $localHandlers
      * @param array<int, string>|null $allowedToolNames null = every exposable remote tool
+     * @param array<string, object> $reserved local tools whose names stay taken even if withheld
      * @return array<string, Tool|AiToolHandlerContract|RemoteToolHandler>
      */
-    private function withRemoteHandlers(array $localHandlers, ?array $allowedToolNames): array
+    private function withRemoteHandlers(array $localHandlers, ?array $allowedToolNames, array $reserved = []): array
     {
         $handlers = $localHandlers;
 
         foreach (app(RemoteToolCatalog::class)->handlers($allowedToolNames) as $name => $remoteHandler) {
-            if (isset($handlers[$name])) {
+            if (isset($handlers[$name]) || isset($reserved[$name])) {
                 Log::warning('code-talker: a local tool shadows a remote MCP tool of the same name', [
                     'tool' => $name,
                 ]);

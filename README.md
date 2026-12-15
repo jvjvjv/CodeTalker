@@ -56,6 +56,7 @@ row from your current version up to your target, in order.
 
 | Version | Action required |
 | ------- | ---------------- |
+| **0.21.0** | **Breaking.** No migrations.<br>• Move any constraint of your own on `laravel/ai` to `^1.6` and on `laravel/mcp` to `^1.2.1`, and check your tools and agents against their 1.x APIs.<br>• Check each granted tool that implements `shouldRegister()`: it must read identity from `ToolContext`, not from `auth()` or the session.<br>• Rename Gemini keys in `config.provider_options` to the Interactions API's (`thinkingConfig` → `thinking_level`).<br>• Review `thinking_level` on Gemini 2.5 systems: token budgets are gone, and `off` no longer stops 2.5 Flash thinking.<br>• Replace `continue()` with `withStoredConversation()` where you replay history but write messages yourself.<br>• Update any subclass of `CodeTalkerConversationStore`. |
 | **0.20.0** | **Breaking.**<br>• Re-publish and run migrations (`ai_conversations.uuid` is added and filled; the Postgres prompt sequence is advanced).<br>• A turn's `error.message` is now a fixed string per `reason`; read the detail from logs or `AiTurnRun.error_message`.<br>• Handle the new `reason` values `persona_unavailable` and `system_unavailable`.<br>• Serve any endpoint that receives `AiSystem` credentials over `https`; add `request_policy.allow_private_hosts` where you rely on reaching the newly private ranges.<br>• A blank `auth` on `AiMcpServerManager::update()` now keeps it; send `{"type":"none"}` to remove it.<br>• Pass exactly one of `user_id`/`visitor_email` to `AiMemoryManager::create()`.<br>• Expect `InvalidArgumentException` from `startConversation()` for an over-long or malformed visitor field.<br>• Optional: re-publish config for `remote_mcp.max_tools`/`remote_mcp.max_result_bytes`, and `code-talker-types`/`code-talker-client` for the new reasons and the abort fix. |
 | **0.19.0** | **Breaking.**<br>• Re-publish and run migrations (`ai_systems.thinking_level` is added and filled from `enable_thinking`).<br>• Set `thinking_level` on any system that should show reasoning: a system with no level now shows none.<br>• Replace a thinking checkbox with a selector driven by `AiSystemManager::thinkingLevels()`, and submit `thinking_level` instead of `enable_thinking`.<br>• Anthropic systems with thinking enabled now think at `medium` effort; set `low` to spend less.<br>• If you override `AgentFactory::providerOptionsFor()`, update its signature. |
 | **0.18.0** | **Breaking.** No migrations.<br>• An update that submits `credentials` or `web_tool_policy` blank now keeps the stored value. If you cleared either by submitting it empty, send an empty object (`'{}'`) instead.<br>• `credentials` and `web_tool_policy` must be JSON objects, and `web_tool_policy` accepts only `allowed_domains` and `credentials`. Check stored policies for other keys before their next save.<br>• `AgentFactory::forSystem()` refuses an `audio` or `transcription` system. |
@@ -289,7 +290,7 @@ default. The package translates the level into each provider's own request:
 | `anthropic`         | Claude 4.6 and later: adaptive thinking plus `output_config.effort`. Claude 3.7 – 4.5: `thinking.budget_tokens` scaled by level (1024 to 32768, always below `max_tokens`; nothing when `max_tokens` ≤ 1024). |
 | `openai`            | `reasoning.effort`, plus `reasoning.summary: auto` so reasoning can stream. `off` is sent as `none` on GPT-5.1 and later, except their Pro and Codex variants. |
 | `grok`              | `reasoning.effort` for grok-3-mini only (`low` or `high`). Other Grok models always reason and reject the field. |
-| `gemini`            | `thinkingConfig.thinkingLevel` on Gemini 3, `thinkingConfig.thinkingBudget` on Gemini 2.5, with `includeThoughts`. |
+| `gemini`            | `generation_config.thinking_level` (`low` to `high`, plus `minimal` on Gemini 3 Flash), with `thinking_summaries: auto`. |
 | `lm-studio`         | LM Studio's native `reasoning` field, only for models LM Studio reports as reasoning-capable.      |
 | `openai-compatible` | Nothing — these endpoints share no standard. Send your endpoint's field through `config.provider_options`. |
 
@@ -299,7 +300,7 @@ stops at `high` is sent as `high`.
 
 **`off` does not always stop reasoning.** Some current models cannot turn
 thinking off (Claude Opus 5.5 and Sonnet 5.5, GPT-5, GPT-5.x Pro and Codex, the
-o-series, Gemini 3, Gemini 2.5 Pro). For those, `off` is sent as the model's lowest level and the
+o-series, Gemini 3, Gemini 2.5 Pro and Flash). For those, `off` is sent as the model's lowest level and the
 reasoning is hidden. You are still billed for it.
 
 **Reasoning is shown only above `off`.** At `off`, or with no level set,
@@ -464,11 +465,12 @@ supply — open one with `AiPersonaConversationService::startConversation()` fir
 
 ### Two writers
 
-`continue()` attaches a conversation participant, which arms laravel/ai's
-remembering middleware. That middleware persists both messages of a turn. If you
+`continue()` gives the agent a current conversation, which arms laravel/ai's
+remembering middleware, with or without a participant. That middleware persists both messages of a turn. If you
 *also* drive `AiPersonaConversationService`, every turn is written twice.
 
-The package's own chat flow avoids this by resuming without a participant:
+The package's own chat flow avoids this by replaying history without making the
+conversation current (`currentConversation()` stays `null`):
 
 ```php
 $agent->withStoredConversation((string) $conversation->id);
@@ -851,6 +853,34 @@ public function register(): void
 Tools are auto-discovered from registered directories. The `AiSystem::allowed_tools`
 array controls which discovered tools are exposed to the model for a given system, by
 tool name.
+
+### Restricting a tool with `shouldRegister()`
+
+A tool can decline to be offered by implementing `shouldRegister()`. The check
+applies everywhere the tool would be offered: to external MCP clients, and to
+persona turns and operator runs where the tool is granted in `allowed_tools`. A
+granted tool whose `shouldRegister()` returns false is left out of the tool list
+sent to the model, and a call to it by name is reported as an unknown tool.
+
+```php
+public function shouldRegister(): bool
+{
+    return $this->context->hasIdentity();
+}
+```
+
+- **Read identity from the injected `ToolContext`, not from request state.** The
+  check runs wherever a tool registry is built, including queue workers and the
+  console, where `auth()->user()`, the session, and the current route are absent or
+  belong to something else. A check that reads them can hide the tool from everyone.
+- **Keep it cheap.** It runs on every registry build: every chat turn, every
+  operator run, and every scoped tool listing. Only granted tools are checked.
+- **The include-all tool listing skips it.** `availableTools(includeAll: true)` on
+  `AiPersonaManager` and `AiOperatorManager` lists every discovered tool, so an
+  administrator can grant a tool whose check they would not pass themselves. A
+  listing scoped to one system applies the check: for a persona, against the user id
+  you pass; for an operator, with no identity, as an operator run has none.
+- Remote MCP tools are not subject to it.
 
 ### Signaling a page reload
 
@@ -1252,8 +1282,10 @@ external MCP clients (Claude Desktop, Grok, etc.) through a bundled
   than a single feature. When `mcp.web.middleware` is missing or `null` (a
   published config that predates the key), the route gets `auth:sanctum`; only
   an explicit `[]` removes it.
-- `scan-memories` implements `shouldRegister()` and is therefore only advertised
-  to callers that have a user identity — anonymous callers never see it. If you
+- `scan-memories` implements `shouldRegister()` and is therefore only offered
+  where there is a user identity — on this server, anonymous callers never see it,
+  just as an anonymous conversation or an operator run is never offered it (see
+  [Restricting a tool with `shouldRegister()`](#restricting-a-tool-with-shouldregister)). If you
   expose the server on a public route, give it _optional_ authentication
   middleware (authenticate when a token is present without rejecting guests) so
   authenticated callers still get the memory tool while anonymous callers get the

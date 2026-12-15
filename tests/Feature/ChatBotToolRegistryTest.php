@@ -2,6 +2,7 @@
 
 namespace Jvjvjv\CodeTalker\Tests\Feature;
 
+use Illuminate\Foundation\Auth\User;
 use Illuminate\Support\Facades\Http;
 use Jvjvjv\CodeTalker\CodeTalkerServiceProvider;
 use Jvjvjv\CodeTalker\Models\AiConversation;
@@ -12,11 +13,13 @@ class ChatBotToolRegistryTest extends TestCase
 {
     private const CONTEXT_AWARE_DIRECTORY = __DIR__ . '/../Fixtures/ContextAware';
 
+    private const METHOD_CONTEXT_DIRECTORY = __DIR__ . '/../Fixtures/MethodContext';
+
     protected function tearDown(): void
     {
         $property = new \ReflectionProperty(CodeTalkerServiceProvider::class, 'toolDirectories');
         $directories = $property->getValue();
-        unset($directories[self::CONTEXT_AWARE_DIRECTORY]);
+        unset($directories[self::CONTEXT_AWARE_DIRECTORY], $directories[self::METHOD_CONTEXT_DIRECTORY]);
         $property->setValue(null, $directories);
 
         parent::tearDown();
@@ -24,7 +27,8 @@ class ChatBotToolRegistryTest extends TestCase
 
     private function registry(?array $allowedTools): ChatBotToolRegistry
     {
-        $conversation = new AiConversation(['feature' => 'persona:test']);
+        // A user id, so scan-memories passes its shouldRegister() identity check.
+        $conversation = new AiConversation(['feature' => 'persona:test', 'user_id' => 1]);
 
         return new ChatBotToolRegistry($conversation, $allowedTools);
     }
@@ -107,6 +111,78 @@ class ChatBotToolRegistryTest extends TestCase
         $this->assertSame('https://example.com/page', $result['url']);
         $this->assertSame('Hi', $result['title']);
         $this->assertStringContainsString('Body text.', $result['content']);
+    }
+
+    /**
+     * @param array<string, mixed> $attributes
+     */
+    private function registryFor(array $attributes, bool $exposeAll = false): ChatBotToolRegistry
+    {
+        $conversation = new AiConversation(array_merge(['feature' => 'persona:test'], $attributes));
+
+        return new ChatBotToolRegistry(
+            $conversation,
+            $exposeAll ? null : ['scan-memories', 'fetch-web-page'],
+            exposeAllDiscoveredTools: $exposeAll,
+        );
+    }
+
+    public function test_a_granted_tool_whose_should_register_fails_is_withheld(): void
+    {
+        $registry = $this->registryFor([]);
+
+        $this->assertSame(['fetch-web-page'], array_column($registry->toApiTools(), 'name'));
+        $this->assertSame(
+            ['fetch-web-page'],
+            array_map(static fn ($tool): string => $tool->name(), $registry->toLaravelAiTools()),
+        );
+    }
+
+    public function test_the_include_all_listing_ignores_should_register(): void
+    {
+        $names = array_column($this->registryFor([], exposeAll: true)->toApiTools(), 'name');
+
+        $this->assertContains('scan-memories', $names);
+    }
+
+    public function test_a_granted_tool_whose_should_register_passes_is_offered(): void
+    {
+        foreach ([['user_id' => 7], ['visitor_email' => 'visitor@example.com']] as $identity) {
+            $names = array_column($this->registryFor($identity)->toApiTools(), 'name');
+
+            $this->assertEqualsCanonicalizing(['scan-memories', 'fetch-web-page'], $names);
+        }
+    }
+
+    public function test_a_withheld_tool_cannot_be_dispatched(): void
+    {
+        $result = $this->registryFor([])->dispatch('scan-memories', ['topics' => ['php']]);
+
+        $this->assertSame(['error' => 'Unknown tool: scan-memories'], $result);
+    }
+
+    /**
+     * The container's default ToolContext describes the signed-in user, who in
+     * an operator run or a queued turn is not who the run is for.
+     */
+    public function test_a_tool_context_injected_into_should_register_is_the_runs_own(): void
+    {
+        CodeTalkerServiceProvider::addToolDirectory(
+            self::METHOD_CONTEXT_DIRECTORY,
+            'Jvjvjv\\CodeTalker\\Tests\\Fixtures\\MethodContext\\',
+        );
+
+        $offered = static fn (?int $userId): array => array_column((new ChatBotToolRegistry(
+            new AiConversation(['feature' => 'persona:test', 'user_id' => $userId]),
+            ['method-gated'],
+        ))->toApiTools(), 'name');
+
+        $this->assertSame(['method-gated'], $offered(42));
+
+        $this->actingAs((new User())->forceFill(['id' => 42]));
+
+        $this->assertSame([], $offered(null));
+        $this->assertSame([], $offered(7));
     }
 
     public function test_dispatch_reports_unknown_tools(): void
